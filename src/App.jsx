@@ -96,6 +96,7 @@ export default function App() {
               <OnlinePair
                 myCode={d.myCode} signal={d.signal} conn={d.conn} isOnline={d.isOnline}
                 onConnect={d.connectTo} onRetry={d.retrySignal} onGoOffline={() => changeTab('offline')}
+                discovery={d.discovery} onEnableDiscovery={d.enableDiscovery}
               />
             </div>
             <div id="panel-offline" role="tabpanel" aria-labelledby="tab-offline" hidden={tab !== 'offline'}>

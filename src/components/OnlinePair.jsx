@@ -1,13 +1,15 @@
 import { useEffect, useState } from 'react'
 import QRCode from 'qrcode'
 
-export default function OnlinePair({ myCode, signal, conn, isOnline, onConnect, onRetry, onGoOffline }) {
+export default function OnlinePair({ myCode, signal, conn, isOnline, onConnect, onRetry, onGoOffline, discovery, onEnableDiscovery }) {
   const [qr, setQr] = useState('')
   const [copied, setCopied] = useState(false)
   const [input, setInput] = useState('')
 
   const link = myCode ? `${location.origin}${location.pathname}?join=${myCode}` : ''
   const connecting = conn === 'connecting'
+  const canDiscover = typeof window !== 'undefined' && window.isSecureContext && !!navigator.mediaDevices?.getUserMedia
+  const [denied, setDenied] = useState(false)
 
   useEffect(() => {
     if (!link) { setQr(''); return }
@@ -33,6 +35,7 @@ export default function OnlinePair({ myCode, signal, conn, isOnline, onConnect, 
   }
 
   return (
+    <>
     <div className="pair">
       <section className="card card--pink" aria-labelledby="mine">
         <h2 id="mine">My code</h2>
@@ -78,5 +81,25 @@ export default function OnlinePair({ myCode, signal, conn, isOnline, onConnect, 
         </form>
       </section>
     </div>
+
+      {canDiscover && (
+        <section className="card card--butter card--wide" style={{ marginTop: 28 }} aria-labelledby="disc">
+          <h2 id="disc">{discovery ? 'Ready to pair' : 'Faster pairing'}</h2>
+          <p className="card__hint">
+            {discovery
+              ? 'Allowed. This device can now be found on your WiFi. Nothing is recorded.'
+              : denied
+                ? 'No problem. If pairing fails on WiFi, allow the mic here, or use the Offline tab.'
+                : 'Do this on both devices, then connect. It only lets them find each other on your WiFi. Nothing is recorded.'}
+          </p>
+          {!discovery && (
+            <button type="button" className="btn btn--ink" onClick={async () => setDenied(!(await onEnableDiscovery()))}>
+              Allow device discovery
+            </button>
+          )}
+        </section>
+      )}
+
+    </>
   )
 }
