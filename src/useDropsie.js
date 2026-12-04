@@ -110,7 +110,8 @@ export function useDropsie({ onlineActive }) {
   const [idleWarn, setIdleWarn] = useState(false)
   const [attempt, setAttempt] = useState(0)
 
-  const clientRef = useRef(null)
+  const clientsRef = useRef([])
+  const seen = useRef(new Set())
   const myCodeRef = useRef('')
   const pcRef = useRef(null)
   const dcRef = useRef(null)
@@ -159,9 +160,11 @@ export function useDropsie({ onlineActive }) {
 
   // ---------- low level ----------
   const publish = useCallback((to, msg) => {
-    const c = clientRef.current
-    if (!c || !c.connected) return
-    c.publish(TOPIC + to + '/in', JSON.stringify({ from: myCodeRef.current, ...msg }), { qos: 0 })
+    // sab connected brokers pe bhejo: dusra device kisi bhi common broker pe sun lega
+    const payload = JSON.stringify({ from: myCodeRef.current, mid: uid(), ...msg })
+    for (const c of clientsRef.current) {
+      if (c.connected) c.publish(TOPIC + to + '/in', payload, { qos: 0 })
+    }
   }, [])
 
   const closePC = useCallback(() => {
@@ -343,6 +346,11 @@ export function useDropsie({ onlineActive }) {
       let m
       try { m = JSON.parse(payload.toString()) } catch { return }
       if (!m || !m.from || m.from === myCodeRef.current) return
+      if (m.mid) { // ek hi message kai brokers se aa sakta hai
+        if (seen.current.has(m.mid)) return
+        seen.current.add(m.mid)
+        if (seen.current.size > 500) seen.current = new Set()
+      }
       console.info('[Dropsie] signal in:', m.type, m.type === 'ice' ? (m.candidate?.candidate || '').split(' ').slice(4, 8).join(' ') : '')
 
       try {
@@ -399,48 +407,55 @@ export function useDropsie({ onlineActive }) {
   useEffect(() => {
     if (!wantBroker) { setSignal('off'); return }
     let cancelled = false
-    let client = null
     const code = makeCode()
     myCodeRef.current = code
     setMyCode('')
     setSignal('starting')
     const topic = TOPIC + code + '/in'
+    const clients = []
+    clientsRef.current = clients
+    let finished = 0
 
-    ;(async () => {
-      for (let round = 0; round < 3 && !cancelled; round++) {
-        for (const url of BROKERS) {
-          if (cancelled) return
-          try {
-            const c = await openBroker(url)
-            if (cancelled) { c.end(true); return }
-            client = c
-            clientRef.current = c
-            c.options.reconnectPeriod = 3000
-            c.on('connect', () => { c.subscribe(topic, { qos: 0 }); setSignal('ready') })
-            c.on('close', () => { if (clientRef.current === c) setSignal((s) => (s === 'ready' ? 'starting' : s)) })
-            c.on('message', (_t, p) => onSignal(p))
-            await new Promise((res, rej) => c.subscribe(topic, { qos: 0 }, (e) => (e ? rej(e) : res())))
-            if (cancelled) return
-            setMyCode(code)
-            setSignal('ready')
-            console.info('[Dropsie] signaling:', url)
-            return
-          } catch (e) {
-            console.warn('[Dropsie] broker fail:', url, e?.message)
-          }
+    const refresh = () => {
+      if (cancelled) return
+      if (clients.some((c) => c.connected)) { setMyCode(code); setSignal('ready') }
+      else setSignal((s) => (s === 'ready' ? 'starting' : s))
+    }
+
+    // sab brokers ek saath: koi bhi ek common ho gaya to dono devices mil jayenge
+    BROKERS.forEach(async (url) => {
+      for (let tries = 0; tries < 3 && !cancelled; tries++) {
+        let c = null
+        try {
+          c = await openBroker(url)
+          if (cancelled) { c.end(true); return }
+          c.options.reconnectPeriod = 3000
+          c.on('message', (_t, p) => onSignal(p))
+          c.on('connect', () => { c.subscribe(topic, { qos: 0 }); refresh() }) // reconnect pe dobara subscribe
+          c.on('close', refresh)
+          await new Promise((res, rej) => c.subscribe(topic, { qos: 0 }, (e) => (e ? rej(e) : res())))
+          if (cancelled) { c.end(true); return }
+          clients.push(c)
+          console.info('[Dropsie] signaling:', url)
+          refresh()
+          return
+        } catch (e) {
+          try { c?.end(true) } catch { /* ignore */ }
+          console.warn('[Dropsie] broker fail:', url, e?.message)
+          await sleep(2000)
         }
-        await sleep(2000)
       }
-      if (!cancelled) {
+      finished++
+      if (!cancelled && finished === BROKERS.length && !clients.some((c) => c.connected)) {
         setSignal('failed')
         raise('BROKERS_UNREACHABLE')
       }
-    })()
+    })
 
     return () => {
       cancelled = true
-      if (client) client.end(true)
-      if (clientRef.current === client) clientRef.current = null
+      clients.forEach((c) => { try { c.end(true) } catch { /* ignore */ } })
+      if (clientsRef.current === clients) clientsRef.current = []
       setSignal('off')
     }
   }, [wantBroker, attempt, onSignal, raise])
@@ -451,8 +466,7 @@ export function useDropsie({ onlineActive }) {
       if (!window.RTCPeerConnection) return raise('WEBRTC_UNSUPPORTED')
       if (!/^\d{6}$/.test(code)) return raise('BAD_CODE')
       if (code === myCodeRef.current) return raise('SELF_CODE')
-      const c = clientRef.current
-      if (!c || !c.connected) return raise('BROKERS_UNREACHABLE')
+      if (!clientsRef.current.some((c) => c.connected)) return raise('BROKERS_UNREACHABLE')
 
       setError(null)
       setMode('online')
