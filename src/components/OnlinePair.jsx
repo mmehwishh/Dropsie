@@ -82,18 +82,16 @@ export default function OnlinePair({ myCode, signal, conn, isOnline, onConnect, 
       </section>
     </div>
 
-      {canDiscover && (
+      {canDiscover && !discovery && (
         <section className="card card--butter card--wide" style={{ marginTop: 28 }} aria-labelledby="disc">
-          <h2 id="disc">{discovery ? 'Ready to pair' : 'Faster pairing'}</h2>
+          <h2 id="disc">Faster pairing</h2>
           <p className="card__hint">
-            {discovery
-              ? 'Allowed. This device can now be found on your WiFi. Nothing is recorded.'
-              : denied
-                ? 'No problem. If pairing fails on WiFi, allow the mic here, or use the Offline tab.'
-                : 'Do this on both devices, then connect. It only lets them find each other on your WiFi. Nothing is recorded.'}
+            {denied
+              ? 'No problem. If pairing fails on WiFi, tap the button and allow the mic, or use the Offline tab.'
+              : 'Please allow the mic prompt on both devices. It only lets them find each other on your WiFi. Nothing is recorded.'}
           </p>
-          {!discovery && (
-            <button type="button" className="btn btn--ink" onClick={async () => setDenied(!(await onEnableDiscovery()))}>
+          {(
+            <button type="button" className="btn btn--ink" onClick={async () => setDenied(!(await onEnableDiscovery(true)))}>
               Allow device discovery
             </button>
           )}

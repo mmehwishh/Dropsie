@@ -126,6 +126,8 @@ export function useDropsie({ onlineActive }) {
   const wake = useRef(null)
   const leaving = useRef(false)
   const mediaRef = useRef(null)
+  const mediaPending = useRef(null)
+  const mediaDenied = useRef(false)
   const [discovery, setDiscovery] = useState(false)
 
   const busy = transfers.some((t) => !t.done && !t.failed)
@@ -170,21 +172,28 @@ export function useDropsie({ onlineActive }) {
     setDiscovery(false)
   }, [])
 
-  const enableDiscovery = useCallback(async () => {
-    if (mediaRef.current) return true
+  const enableDiscovery = useCallback((force = false) => {
+    if (mediaRef.current) return Promise.resolve(true)
+    if (mediaPending.current) return mediaPending.current // ek hi prompt, sab calls ke liye
+    if (!force && mediaDenied.current) return Promise.resolve(false)
     const md = navigator.mediaDevices
-    if (!window.isSecureContext || !md?.getUserMedia) return false
-    for (const constraints of [{ audio: true }, { video: true }]) {
-      try {
-        mediaRef.current = await md.getUserMedia(constraints)
-        setDiscovery(true)
-        return true
-      } catch (e) {
-        console.info('[Dropsie] discovery permission:', constraints.audio ? 'mic' : 'camera', e?.name)
-        if (e?.name === 'NotAllowedError') return false // user ne mana kiya, doosri koshish nahi
+    if (!window.isSecureContext || !md?.getUserMedia) return Promise.resolve(false)
+    const run = (async () => {
+      for (const constraints of [{ audio: true }, { video: true }]) {
+        try {
+          mediaRef.current = await md.getUserMedia(constraints)
+          mediaDenied.current = false
+          setDiscovery(true)
+          return true
+        } catch (e) {
+          console.info('[Dropsie] discovery permission:', constraints.audio ? 'mic' : 'camera', e?.name)
+          if (e?.name === 'NotAllowedError') { mediaDenied.current = true; return false } // user ne mana kiya
+        }
       }
-    }
-    return false
+      return false
+    })().finally(() => { mediaPending.current = null })
+    mediaPending.current = run
+    return run
   }, [])
 
   // ---------- low level ----------
@@ -391,6 +400,7 @@ export function useDropsie({ onlineActive }) {
           if (busyNow) { publish(m.from, { type: 'busy' }); return }
 
           publish(m.from, { type: 'hello' })
+          await Promise.race([enableDiscovery(), sleep(3000)]) // asli IP ke liye (permission pehle se mili ho to turant)
           const pc = createPC(m.from)
           pc.ondatachannel = (e) => {
             dcRef.current = e.channel
@@ -421,7 +431,7 @@ export function useDropsie({ onlineActive }) {
         console.error('[Dropsie] signaling error', err)
       }
     },
-    [armTimeout, createPC, flushIce, publish, reset, setupDC],
+    [armTimeout, createPC, enableDiscovery, flushIce, publish, reset, setupDC],
   )
 
   useEffect(() => {
@@ -490,6 +500,12 @@ export function useDropsie({ onlineActive }) {
     }
   }, [wantBroker, attempt, onSignal, raise])
 
+  // Online tab khulte hi (ya disconnect ke baad) mic permission khud maango; Offline tab pe chhor do
+  useEffect(() => {
+    if (!onlineActive) { releaseMedia(); return }
+    if (conn === 'idle') enableDiscovery()
+  }, [onlineActive, conn, enableDiscovery, releaseMedia])
+
   const connectTo = useCallback(
     async (code) => {
       if (!navigator.onLine) return raise('NO_INTERNET')
@@ -501,6 +517,7 @@ export function useDropsie({ onlineActive }) {
       setError(null)
       setMode('online')
       setConn('connecting')
+      await Promise.race([enableDiscovery(), sleep(12000)]) // QR-join ho ya code type, pehle permission
       try {
         const pc = createPC(code)
         const dc = pc.createDataChannel('dropsie')
@@ -517,7 +534,7 @@ export function useDropsie({ onlineActive }) {
         reset(makeError('START_FAILED'))
       }
     },
-    [armTimeout, createPC, publish, raise, reset, setupDC],
+    [armTimeout, createPC, enableDiscovery, publish, raise, reset, setupDC],
   )
 
   // ---------- OFFLINE manual pairing ----------
