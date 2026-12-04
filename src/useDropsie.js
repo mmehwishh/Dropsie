@@ -124,6 +124,9 @@ export function useDropsie({ onlineActive }) {
   const lastActive = useRef(Date.now())
   const idleWarnRef = useRef(false)
   const wake = useRef(null)
+  const leaving = useRef(false)
+  const mediaRef = useRef(null)
+  const [discovery, setDiscovery] = useState(false)
 
   const busy = transfers.some((t) => !t.done && !t.failed)
 
@@ -156,6 +159,32 @@ export function useDropsie({ onlineActive }) {
   const unlockScreen = useCallback(() => {
     try { wake.current?.release() } catch { /* ignore */ }
     wake.current = null
+  }, [])
+
+  // ---------- local IP unmask ----------
+  // Browser mic/camera permission milne par apna asli local IP dikhata hai (warna "xxxx.local" naam,
+  // jo kai networks pe doosra device resolve nahi kar pata). Hum stream sirf connect hone tak rakhte hain.
+  const releaseMedia = useCallback(() => {
+    try { mediaRef.current?.getTracks().forEach((t) => t.stop()) } catch { /* ignore */ }
+    mediaRef.current = null
+    setDiscovery(false)
+  }, [])
+
+  const enableDiscovery = useCallback(async () => {
+    if (mediaRef.current) return true
+    const md = navigator.mediaDevices
+    if (!window.isSecureContext || !md?.getUserMedia) return false
+    for (const constraints of [{ audio: true }, { video: true }]) {
+      try {
+        mediaRef.current = await md.getUserMedia(constraints)
+        setDiscovery(true)
+        return true
+      } catch (e) {
+        console.info('[Dropsie] discovery permission:', constraints.audio ? 'mic' : 'camera', e?.name)
+        if (e?.name === 'NotAllowedError') return false // user ne mana kiya, doosri koshish nahi
+      }
+    }
+    return false
   }, [])
 
   // ---------- low level ----------
@@ -283,15 +312,16 @@ export function useDropsie({ onlineActive }) {
         setConn('connected')
         touch()
         lockScreen()
+        releaseMedia()
         play('connect')
       }
       dc.onmessage = (e) => handleData(e.data)
       dc.onclose = () => {
-        if (dcRef.current !== dc) return // humne khud band kiya
+        if (dcRef.current !== dc || leaving.current) return // humne khud band kiya
         reset(opened ? makeError('CONNECTION_LOST') : null)
       }
     },
-    [handleData, lockScreen, reset, touch],
+    [handleData, lockScreen, releaseMedia, reset, touch],
   )
 
   const createPC = useCallback(
@@ -575,8 +605,9 @@ export function useDropsie({ onlineActive }) {
 
   // ---------- actions ----------
   const disconnect = useCallback(() => {
+    leaving.current = true // dusri taraf ka close event ab 'error' nahi banega
     sendJSON({ t: 'bye' }) // dusre ko batao ke humne jaan-boojh ke band kiya
-    setTimeout(() => reset(null), 200)
+    setTimeout(() => { reset(null); leaving.current = false }, 200)
   }, [reset, sendJSON])
 
   const sendOne = useCallback(
@@ -645,9 +676,10 @@ export function useDropsie({ onlineActive }) {
     return () => window.removeEventListener('beforeunload', warn)
   }, [busy])
 
-  useEffect(() => () => { closePC(); unlockScreen() }, [closePC, unlockScreen])
+  useEffect(() => () => { closePC(); unlockScreen(); releaseMedia() }, [closePC, unlockScreen, releaseMedia])
 
   return {
+    discovery, enableDiscovery,
     signal, conn, mode, myCode, peerLabel, error, transfers, isOnline, idleWarn, busy,
     connectTo, disconnect, sendFiles, touch, raise, clearError,
     cancel: () => reset(null),
