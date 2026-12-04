@@ -311,6 +311,15 @@ export function useDropsie({ onlineActive }) {
       pc.onconnectionstatechange = () => {
         if (pcRef.current !== pc) return
         console.info('[Dropsie] connection state:', pc.connectionState)
+        if (pc.connectionState === 'failed') {
+          pc.getStats().then((st) => {
+            st.forEach((r) => {
+              if (r.type === 'candidate-pair') console.info('[Dropsie] pair:', r.state, 'nominated=' + r.nominated, r.localCandidateId, '->', r.remoteCandidateId)
+              if (r.type === 'remote-candidate') console.info('[Dropsie] remote cand:', r.id, r.candidateType, r.protocol, r.address || r.ip)
+              if (r.type === 'local-candidate') console.info('[Dropsie] local cand:', r.id, r.candidateType, r.protocol, r.address || r.ip)
+            })
+          }).catch(noop)
+        }
         if (pc.connectionState === 'failed') reset(makeError(offline ? 'OFFLINE_LINK_FAILED' : 'LINK_FAILED'))
       }
       return pc
@@ -334,6 +343,7 @@ export function useDropsie({ onlineActive }) {
       let m
       try { m = JSON.parse(payload.toString()) } catch { return }
       if (!m || !m.from || m.from === myCodeRef.current) return
+      console.info('[Dropsie] signal in:', m.type, m.type === 'ice' ? (m.candidate?.candidate || '').split(' ').slice(4, 8).join(' ') : '')
 
       try {
         if (m.type === 'offer') {
