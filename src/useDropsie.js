@@ -289,18 +289,13 @@ export function useDropsie({ onlineActive }) {
       pcRef.current = pc
       remoteRef.current = remote
       pendingIce.current = []
-      if (!offline) {
-        pc.onicecandidate = (e) => {
-          if (e.candidate) publish(remote, { type: 'ice', candidate: e.candidate.toJSON() })
-        }
-      }
       pc.onconnectionstatechange = () => {
         if (pcRef.current !== pc) return
         if (pc.connectionState === 'failed') reset(makeError(offline ? 'OFFLINE_LINK_FAILED' : 'LINK_FAILED'))
       }
       return pc
     },
-    [closePC, publish, reset],
+    [closePC, reset],
   )
 
   const flushIce = useCallback(async () => {
@@ -347,6 +342,7 @@ export function useDropsie({ onlineActive }) {
           await flushIce()
           const answer = await pc.createAnswer()
           await pc.setLocalDescription(answer)
+          await waitIce(pc)
           publish(m.from, { type: 'answer', description: pc.localDescription.toJSON() })
         } else if (m.type === 'hello') {
           if (m.from === remoteRef.current) clearTimeout(helloTimer.current)
@@ -475,6 +471,7 @@ export function useDropsie({ onlineActive }) {
         setupDC(dc, `device ${code}`)
         const offer = await pc.createOffer()
         await pc.setLocalDescription(offer)
+        await waitIce(pc)
         publish(code, { type: 'offer', description: pc.localDescription.toJSON() })
         clearTimeout(helloTimer.current)
         helloTimer.current = setTimeout(() => reset(makeError('PEER_NOT_FOUND', { code })), 8000)
