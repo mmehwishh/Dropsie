@@ -16,7 +16,7 @@ Push the folder to GitHub, import the repo on vercel.com, press Deploy. Vite is 
 
 ## How it works
 - **File transfer:** WebRTC data channel, straight between the two devices, encrypted.
-- **Online mode:** free public MQTT brokers introduce the two devices (4 brokers, tried in order). No account or key.
+- **Online mode:** free public MQTT brokers introduce the two devices. Dropsie signals through every reachable broker so devices can still find each other if they connect to different brokers. No account or key.
 - **Offline mode:** no server at all. The two devices exchange one QR code each (or paste text).
   Needs the app to be installed or opened once with internet, and both devices on the same network.
 - **PWA:** the whole app is cached by a service worker, so it opens without internet after the first visit.
