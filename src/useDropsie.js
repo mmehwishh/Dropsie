@@ -37,11 +37,22 @@ const iceServers = [
   { urls: 'stun:stun1.l.google.com:19302' },
   { urls: 'stun:global.stun.twilio.com:3478' },
 ]
-if (env.VITE_TURN_URL) {
+// TURN relay: jab dono devices ke beech seedha raasta na bane (alag networks, university WiFi, mobile data)
+// tab data is relay se guzarta hai. Apna TURN .env mein ho to wo use hota hai, warna free public fallback.
+const ownTurnUrls = (env.VITE_TURN_URL || '').split(',').map((s) => s.trim()).filter(Boolean)
+if (ownTurnUrls.length && env.VITE_TURN_USER && env.VITE_TURN_PASS) {
+  iceServers.push({ urls: ownTurnUrls, username: env.VITE_TURN_USER, credential: env.VITE_TURN_PASS })
+} else {
+  if (ownTurnUrls.length) console.warn('[Dropsie] VITE_TURN_URL set hai magar USER/PASS khali hain, TURN ignore kiya. Public fallback use ho raha hai.')
   iceServers.push({
-    urls: env.VITE_TURN_URL.split(',').map((s) => s.trim()),
-    username: env.VITE_TURN_USER,
-    credential: env.VITE_TURN_PASS,
+    urls: [
+      'turn:openrelay.metered.ca:80',
+      'turn:openrelay.metered.ca:443',
+      'turn:openrelay.metered.ca:443?transport=tcp',
+      'turns:openrelay.metered.ca:443?transport=tcp',
+    ],
+    username: 'openrelayproject',
+    credential: 'openrelayproject',
   })
 }
 
@@ -105,7 +116,6 @@ export function useDropsie({ onlineActive }) {
   const dcRef = useRef(null)
   const remoteRef = useRef('')
   const pendingIce = useRef([])
-  const earlyIce = useRef(new Map())
   const incoming = useRef(null)
   const timer = useRef(null)
   const helloTimer = useRef(null)
@@ -113,7 +123,6 @@ export function useDropsie({ onlineActive }) {
   const lastActive = useRef(Date.now())
   const idleWarnRef = useRef(false)
   const wake = useRef(null)
-  const leaving = useRef(false)
 
   const busy = transfers.some((t) => !t.done && !t.failed)
 
@@ -172,7 +181,6 @@ export function useDropsie({ onlineActive }) {
       clearTimeout(helloTimer.current)
       closePC()
       incoming.current = null
-      earlyIce.current.clear()
       queue.current = Promise.resolve()
       unlockScreen()
       setTransfers((l) => l.map((t) => (t.done || t.failed ? t : { ...t, failed: true })))
@@ -276,7 +284,7 @@ export function useDropsie({ onlineActive }) {
       }
       dc.onmessage = (e) => handleData(e.data)
       dc.onclose = () => {
-        if (dcRef.current !== dc || leaving.current) return // humne khud band kiya
+        if (dcRef.current !== dc) return // humne khud band kiya
         reset(opened ? makeError('CONNECTION_LOST') : null)
       }
     },
@@ -289,15 +297,20 @@ export function useDropsie({ onlineActive }) {
       const pc = new RTCPeerConnection({ iceServers: offline ? [] : iceServers })
       pcRef.current = pc
       remoteRef.current = remote
-      pendingIce.current = earlyIce.current.get(remote) || []
-      earlyIce.current.delete(remote)
+      pendingIce.current = []
       if (!offline) {
         pc.onicecandidate = (e) => {
-          if (e.candidate) publish(remote, { type: 'ice', candidate: e.candidate.toJSON() })
+          if (e.candidate) {
+            console.info('[Dropsie] ICE candidate:', e.candidate.type, e.candidate.protocol, e.candidate.address || '')
+            publish(remote, { type: 'ice', candidate: e.candidate.toJSON() })
+          }
         }
+        pc.onicecandidateerror = (e) => console.warn('[Dropsie] ICE error:', e.url, e.errorCode, e.errorText)
       }
+      pc.oniceconnectionstatechange = () => console.info('[Dropsie] ICE state:', pc.iceConnectionState)
       pc.onconnectionstatechange = () => {
         if (pcRef.current !== pc) return
+        console.info('[Dropsie] connection state:', pc.connectionState)
         if (pc.connectionState === 'failed') reset(makeError(offline ? 'OFFLINE_LINK_FAILED' : 'LINK_FAILED'))
       }
       return pc
@@ -350,14 +363,7 @@ export function useDropsie({ onlineActive }) {
           await pcRef.current.setRemoteDescription(m.description)
           await flushIce()
         } else if (m.type === 'ice') {
-          if (!pcRef.current) {
-            const queued = earlyIce.current.get(m.from) || []
-            if (queued.length < 64 && (earlyIce.current.has(m.from) || earlyIce.current.size < 4)) {
-              earlyIce.current.set(m.from, [...queued, m.candidate])
-            }
-            return
-          }
-          if (m.from !== remoteRef.current) return
+          if (m.from !== remoteRef.current || !pcRef.current) return
           if (pcRef.current.remoteDescription) pcRef.current.addIceCandidate(m.candidate).catch(noop)
           else pendingIce.current.push(m.candidate)
         } else if (m.type === 'busy') {
@@ -545,9 +551,8 @@ export function useDropsie({ onlineActive }) {
 
   // ---------- actions ----------
   const disconnect = useCallback(() => {
-    leaving.current = true // dusri taraf ka close event ab 'error' nahi banega
     sendJSON({ t: 'bye' }) // dusre ko batao ke humne jaan-boojh ke band kiya
-    setTimeout(() => { reset(null); leaving.current = false }, 200)
+    setTimeout(() => reset(null), 200)
   }, [reset, sendJSON])
 
   const sendOne = useCallback(
