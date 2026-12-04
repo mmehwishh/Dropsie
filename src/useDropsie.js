@@ -105,6 +105,7 @@ export function useDropsie({ onlineActive }) {
   const dcRef = useRef(null)
   const remoteRef = useRef('')
   const pendingIce = useRef([])
+  const earlyIce = useRef(new Map())
   const incoming = useRef(null)
   const timer = useRef(null)
   const helloTimer = useRef(null)
@@ -171,6 +172,7 @@ export function useDropsie({ onlineActive }) {
       clearTimeout(helloTimer.current)
       closePC()
       incoming.current = null
+      earlyIce.current.clear()
       queue.current = Promise.resolve()
       unlockScreen()
       setTransfers((l) => l.map((t) => (t.done || t.failed ? t : { ...t, failed: true })))
@@ -287,7 +289,8 @@ export function useDropsie({ onlineActive }) {
       const pc = new RTCPeerConnection({ iceServers: offline ? [] : iceServers })
       pcRef.current = pc
       remoteRef.current = remote
-      pendingIce.current = []
+      pendingIce.current = earlyIce.current.get(remote) || []
+      earlyIce.current.delete(remote)
       if (!offline) {
         pc.onicecandidate = (e) => {
           if (e.candidate) publish(remote, { type: 'ice', candidate: e.candidate.toJSON() })
@@ -347,7 +350,14 @@ export function useDropsie({ onlineActive }) {
           await pcRef.current.setRemoteDescription(m.description)
           await flushIce()
         } else if (m.type === 'ice') {
-          if (m.from !== remoteRef.current || !pcRef.current) return
+          if (!pcRef.current) {
+            const queued = earlyIce.current.get(m.from) || []
+            if (queued.length < 64 && (earlyIce.current.has(m.from) || earlyIce.current.size < 4)) {
+              earlyIce.current.set(m.from, [...queued, m.candidate])
+            }
+            return
+          }
+          if (m.from !== remoteRef.current) return
           if (pcRef.current.remoteDescription) pcRef.current.addIceCandidate(m.candidate).catch(noop)
           else pendingIce.current.push(m.candidate)
         } else if (m.type === 'busy') {
